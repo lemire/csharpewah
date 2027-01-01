@@ -110,6 +110,10 @@ Daniel Lemire, Owen Kaser, Kamel Aouiche, Sorting improves word-aligned bitmap i
 
  (The PDF file is freely available on the arXiv site.)
 
+Bitmaps are always packed: for a given size in bits, a set of bits has exactly one
+encoding, and it is the same as in JavaEWAH. It is specified at
+https://github.com/lemire/ewah_format
+
 Unit testing
 ==
 

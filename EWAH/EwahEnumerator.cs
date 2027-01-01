@@ -63,6 +63,14 @@ namespace Ewah
         }
 
         /// <summary>
+        /// The number of words that are significant in the array of words
+        /// </summary>
+        internal int SizeInWords
+        {
+            get { return _SizeInWords; }
+        }
+
+        /// <summary>
         /// Position of the dirty words represented by this running length word
         /// </summary>
         public int DirtyWords

@@ -51,6 +51,11 @@ public class example
         tr.VanSchaikTest();
         tr.TestRunningLengthWord();
         tr.TestSizeInBits1();
+        tr.TestCanonicalBuffers();
+        tr.TestSetAfterPartialZeroWord();
+        tr.TestIntersectsDisjointRuns();
+        tr.TestResultsAreCanonical();
+        tr.TestPositionsBeyondSize();
         tr.TestHasNextSafe();
         tr.TestCloneEwahCompressedBitArray();
         tr.TestSetGet();

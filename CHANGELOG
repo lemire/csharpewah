@@ -1,3 +1,13 @@
+Unreleased
+  Bitmaps are always packed: for a given size, a set of bits has a single
+  encoding, the same as in JavaEWAH.
+  Fixed Set, which could set the wrong bit when the last word was partial and
+  equal to zero (e.g., after SetSizeInBits or And).
+  Fixed Intersects, which could return true for disjoint bitmaps.
+  Fixed GetPositions, which did not return if there were bits beyond SizeInBits.
+  Add(word, bits) ignores the bits beyond the given number of bits.
+  GetHashCode returns different values than in previous versions.
+
 0.2.6 (June 12th 2015)
   Fixed Tests that would not run, standardized C# formatting.
 
