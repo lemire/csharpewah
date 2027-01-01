@@ -913,6 +913,174 @@ namespace Ewah
             Assert.AreEqual(1UL, bitmap.GetCardinality());
         }
 
+        private static void AssertWords(EwahCompressedBitArray bitmap, int size, params long[] words)
+        {
+            Assert.AreEqual(size, bitmap.SizeInBits);
+            var actual = new long[bitmap._ActualSizeInWords];
+            Array.Copy(bitmap._Buffer, actual, actual.Length);
+            CollectionAssert.AreEqual(words, actual);
+        }
+
+        private static EwahCompressedBitArray Sized(int size, bool value, params int[] bits)
+        {
+            EwahCompressedBitArray bitmap = EwahCompressedBitArray.BitmapOf(bits);
+            bitmap.SetSizeInBits(size, value);
+            return bitmap;
+        }
+
+        /// <summary>
+        /// These buffers are the same as those of JavaEWAH.
+        /// </summary>
+        [TestMethod]
+        public void TestCanonicalBuffers()
+        {
+            Console.WriteLine("testing canonical buffers");
+            AssertWords(Sized(0, false), 0, 0);
+            AssertWords(Sized(10, false), 10, 0x200000000, 0);
+            AssertWords(Sized(64, false), 64, 2);
+            AssertWords(Sized(200, false), 200, 0x200000006, 0);
+            AssertWords(Sized(64, false, 3), 64, 0x200000000, 8);
+            AssertWords(Sized(70, false, 3), 70, 0x400000000, 8, 0);
+            AssertWords(Sized(200, false, 3), 200, 0x200000000, 8, 0x200000004, 0);
+            AssertWords(Sized(81, false, 3, 80), 81, 0x400000000, 8, 0x10000);
+            AssertWords(Sized(10, true), 10, 0x200000000, 0x3ff);
+            AssertWords(Sized(64, true), 64, 3);
+            AssertWords(Sized(70, true), 70, 0x200000003, 0x3f);
+            AssertWords(Sized(200, true), 200, 0x200000007, 0xff);
+            EwahCompressedBitArray not = Sized(70, false, 3);
+            not.Not();
+            AssertWords(not, 70, 0x400000000, ~8L, 0x3f);
+        }
+
+        /// <summary>
+        /// Set used to write to the wrong word if the last word was partial and equal to zero.
+        /// </summary>
+        [TestMethod]
+        public void TestSetAfterPartialZeroWord()
+        {
+            Console.WriteLine("testing Set after a partial word equal to zero");
+            EwahCompressedBitArray bitmap = Sized(70, false, 3);
+            bitmap.Set(80);
+            AreEqual(new List<int> { 3, 80 }, bitmap.GetPositions());
+
+            bitmap = EwahCompressedBitArray.BitmapOf(3, 69).And(EwahCompressedBitArray.BitmapOf(3));
+            bitmap.Set(75);
+            AreEqual(new List<int> { 3, 75 }, bitmap.GetPositions());
+        }
+
+        [TestMethod]
+        public void TestIntersectsDisjointRuns()
+        {
+            Console.WriteLine("testing Intersects with disjoint runs");
+            EwahCompressedBitArray first = Sized(64, true);
+            first.SetSizeInBits(192, false);
+            EwahCompressedBitArray second = Sized(64, false);
+            second.SetSizeInBits(128, true);
+            Assert.IsFalse(first.Intersects(second));
+            Assert.IsFalse(second.Intersects(first));
+
+            EwahCompressedBitArray zero = Sized(70, false, 3); // ends with a literal equal to 0
+            Assert.IsFalse(zero.Intersects(second));
+            Assert.IsFalse(second.Intersects(zero));
+        }
+
+        /// <summary>
+        /// Whatever the operations, there is one buffer for a given size and set of bits.
+        /// </summary>
+        [TestMethod]
+        public void TestResultsAreCanonical()
+        {
+            Console.WriteLine("testing that results are canonical");
+            var random = new Random(1234);
+            for (int t = 0; t < 2000; ++t)
+            {
+                var bits = new List<bool>();
+                EwahCompressedBitArray bitmap = RandomBitmap(random, bits);
+                for (int step = 0; step < 6; ++step)
+                {
+                    var otherBits = new List<bool>();
+                    EwahCompressedBitArray other = RandomBitmap(random, otherBits);
+                    int size = Math.Max(bits.Count, otherBits.Count);
+                    int operation = random.Next(5);
+                    if (operation == 4)
+                    {
+                        bitmap.Not();
+                        bits = bits.ConvertAll(b => !b);
+                    }
+                    else
+                    {
+                        bitmap = operation == 0 ? bitmap.And(other)
+                            : operation == 1 ? bitmap.Or(other)
+                            : operation == 2 ? bitmap.Xor(other) : bitmap.AndNot(other);
+                        var result = new List<bool>();
+                        for (int i = 0; i < size; ++i)
+                        {
+                            bool x = i < bits.Count && bits[i];
+                            bool y = i < otherBits.Count && otherBits[i];
+                            result.Add(operation == 0 ? x && y : operation == 1 ? x || y : operation == 2 ? x != y : x && !y);
+                        }
+                        bits = result;
+                    }
+
+                    var expected = new EwahCompressedBitArray();
+                    for (int i = 0; i < bits.Count; ++i)
+                    {
+                        if (bits[i])
+                        {
+                            expected.Set(i);
+                        }
+                    }
+                    AreEqual(expected.GetPositions(), bitmap.GetPositions());
+                    Assert.AreEqual(expected.GetHashCode(), bitmap.GetHashCode());
+                    Assert.AreEqual(expected, bitmap);
+                    expected.SetSizeInBits(bits.Count, false);
+                    var words = new long[expected._ActualSizeInWords];
+                    Array.Copy(expected._Buffer, words, words.Length);
+                    AssertWords(bitmap, bits.Count, words);
+                    Assert.AreEqual(expected._Rlw.Position, bitmap._Rlw.Position);
+                }
+            }
+        }
+
+        [TestMethod]
+        public void TestPositionsBeyondSize()
+        {
+            Console.WriteLine("testing GetPositions with bits beyond the size");
+            EwahCompressedBitArray bitmap = EwahCompressedBitArray.BitmapOf(3, 200);
+            bitmap.SizeInBits = 100;
+            AreEqual(new List<int> { 3 }, bitmap.GetPositions());
+        }
+
+        private static EwahCompressedBitArray RandomBitmap(Random random, List<bool> bits)
+        {
+            var bitmap = new EwahCompressedBitArray();
+            int parts = 1 + random.Next(5);
+            for (int k = 0; k < parts; ++k)
+            {
+                if (random.Next(2) == 0)
+                {
+                    bool value = random.Next(2) == 0;
+                    int size = bits.Count + random.Next(200);
+                    bitmap.SetSizeInBits(size, value);
+                    while (bits.Count < size)
+                    {
+                        bits.Add(value);
+                    }
+                }
+                else
+                {
+                    int position = bits.Count + random.Next(100);
+                    bitmap.Set(position);
+                    while (bits.Count < position)
+                    {
+                        bits.Add(false);
+                    }
+                    bits.Add(true);
+                }
+            }
+            return bitmap;
+        }
+
         [TestMethod]
         public void TestHasNextSafe()
         {

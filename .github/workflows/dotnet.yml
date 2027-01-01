@@ -1,0 +1,17 @@
+name: .NET CI
+
+on: [push, pull_request]
+
+jobs:
+  test:
+    runs-on: windows-latest
+
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            3.1.x
+            8.0.x
+      - name: Run the unit tests
+        run: dotnet test EWAH.Tests/EWAH.Tests.csproj --configuration Release

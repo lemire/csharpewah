@@ -145,6 +145,10 @@ namespace Ewah
         /// compressed bitmap. Initially, the SizeInBits is zero. It is extended
         /// automatically when you set bits to true.
         /// </summary>
+        /// <remarks>
+        /// Assigning a value only changes the number: no word is added, removed or
+        /// masked. Use SetSizeInBits to extend the bitmap.
+        /// </remarks>
         public int SizeInBits { get; set; }
 
         /// <summary>
@@ -183,29 +187,37 @@ namespace Ewah
         /// <returns></returns>
         public override int GetHashCode()
         {
-            long karprabin = 0;
-            const int B = 31;
-            EwahEnumerator i = this.GetEwahEnumerator();
-            while (i.HasNext())
+            // The hash does not depend on how the bits are encoded: a word equal to ~0
+            // counts as a run of one word, and words equal to 0 are ignored.
+            unchecked
             {
-                i.Next();
-                if (i._Rlw.RunningBit == true)
+                const int B = (int)0x9e3779b1;
+                int karprabin = 0;
+                EwahEnumerator i = this.GetEwahEnumerator();
+                while (i.HasNext())
                 {
-                    karprabin += B * karprabin
-                               + (i._Rlw.RunningLength & ((1L << 32) - 1));
-                    karprabin += B * karprabin + (long)(((ulong)i._Rlw.RunningLength) >> 32);
+                    RunningLengthWord rlw = i.Next();
+                    if (rlw.RunningBit)
+                    {
+                        karprabin += B * (int)rlw.RunningLength;
+                    }
+                    int dw = i.DirtyWords;
+                    int numLiteralWords = (int)rlw.NumberOfLiteralWords;
+                    for (int k = 0; k < numLiteralWords; ++k)
+                    {
+                        long word = this._Buffer[dw + k];
+                        if (word == ~0L)
+                        {
+                            karprabin += B;
+                        }
+                        else
+                        {
+                            karprabin += B * (int)word + B * (int)(word >> 32);
+                        }
+                    }
                 }
-                int dw = i.DirtyWords;
-                long numLiteralWords = i._Rlw.NumberOfLiteralWords;
-                long buf;
-                for (int k = 0; k < numLiteralWords; ++k)
-                {
-                    buf = this._Buffer[dw + k];
-                    karprabin += B * karprabin + (buf & ((1L << 32) - 1));
-                    karprabin += B * karprabin + (long)(((ulong)buf) >> 32);
-                }
+                return karprabin;
             }
-            return (int)karprabin;
         }
 
         /// <summary>
@@ -255,6 +267,11 @@ namespace Ewah
         public int Add(long newdata, int bitsthatmatter)
         {
             SizeInBits += bitsthatmatter;
+            if (bitsthatmatter > 0 && bitsthatmatter < WordInBits)
+            {
+                // a partial word is always a literal word
+                return AddLiteralWord(newdata & LastWordMask(bitsthatmatter));
+            }
             if (newdata == 0)
             {
                 return AddEmptyWord(false);
@@ -342,7 +359,7 @@ namespace Ewah
             if (!(i.HasNext() && j.HasNext()))
             {
                 // this never happens...
-                container.SizeInBits = SizeInBits;
+                container.SetFinalSizeInBits(SizeInBits);
                 return container;
             }
             // at this point, this is safe:
@@ -371,7 +388,7 @@ namespace Ewah
                         .AddStreamOfEmptyWords(predator.RunningBit, tobediscarded);
                     int dwPredator = predator.DirtyWordOffset
                                      + (iIsPrey ? j.DirtyWords : i.DirtyWords);
-                    container.AddStreamOfDirtyWords(iIsPrey ? j.Buffer : i.Buffer,
+                    container.WriteLiteralWords(iIsPrey ? j : i,
                                                     dwPredator,
                                                     preyrl - tobediscarded);
                     predator.DiscardFirstWords(preyrl);
@@ -399,7 +416,7 @@ namespace Ewah
                         tobediscarded = (predatorrl >= nbreDirtyPrey)
                                             ? nbreDirtyPrey
                                             : predatorrl;
-                        container.AddStreamOfDirtyWords(iIsPrey ? i.Buffer : j.Buffer,
+                        container.WriteLiteralWords(iIsPrey ? i : j,
                                                         dwPrey,
                                                         tobediscarded);
                         predator.DiscardFirstWords(tobediscarded);
@@ -453,7 +470,7 @@ namespace Ewah
             {
                 DischargeAsEmpty(rlwj, j, container);
             }
-            container.SizeInBits = Math.Max(SizeInBits, a.SizeInBits);
+            container.SetFinalSizeInBits(Math.Max(SizeInBits, a.SizeInBits));
             return container;
         }
 
@@ -478,7 +495,7 @@ namespace Ewah
             if (!(i.HasNext() && j.HasNext()))
             {
                 // this never happens...
-                container.SizeInBits = SizeInBits;
+                container.SetFinalSizeInBits(SizeInBits);
                 return container;
             }
             // at this point, this is safe:
@@ -511,14 +528,14 @@ namespace Ewah
                                      + (iIsPrey ? j.DirtyWords : i.DirtyWords);
                     if (iIsPrey)
                     {
-                        container.AddStreamOfDirtyWords(j.Buffer,
+                        container.WriteLiteralWords(j,
                                                         dwPredator,
                                                         preyrl
                                                         - tobediscarded);
                     }
                     else
                     {
-                        container.AddStreamOfNegatedDirtyWords(i.Buffer,
+                        container.WriteNegatedLiteralWords(i,
                                                                dwPredator,
                                                                preyrl - tobediscarded);
                     }
@@ -549,13 +566,13 @@ namespace Ewah
                                             : predatorrl;
                         if (iIsPrey)
                         {
-                            container.AddStreamOfNegatedDirtyWords(i.Buffer,
+                            container.WriteNegatedLiteralWords(i,
                                                                    dwPrey,
                                                                    tobediscarded);
                         }
                         else
                         {
-                            container.AddStreamOfDirtyWords(j.Buffer, dwPrey, tobediscarded);
+                            container.WriteLiteralWords(j, dwPrey, tobediscarded);
                         }
                         predator.DiscardFirstWords(tobediscarded);
                         prey.DiscardFirstWords(tobediscarded);
@@ -610,7 +627,7 @@ namespace Ewah
             {
                 Discharge(rlwj, j, container);
             }
-            container.SizeInBits = Math.Max(SizeInBits, a.SizeInBits);
+            container.SetFinalSizeInBits(Math.Max(SizeInBits, a.SizeInBits));
             return container;
         }
 
@@ -686,7 +703,7 @@ namespace Ewah
             while ((v.Count > 0)
                    && (v[v.Count - 1] >= SizeInBits))
             {
-                v.Remove(v.Count - 1);
+                v.RemoveAt(v.Count - 1);
             }
             return v;
         }
@@ -728,8 +745,11 @@ namespace Ewah
                     predatorrl = predator.RunningLength;
                     long preyrl = prey.RunningLength;
                     tobediscarded = (predatorrl >= preyrl) ? preyrl : predatorrl;
-                    if (predator.RunningBit) return true;
-                    if (preyrl - tobediscarded > 0) return true;
+                    if (predator.RunningBit && tobediscarded > 0) return true;
+                    int dwPredator = predator.DirtyWordOffset
+                                     + (iIsPrey ? j.DirtyWords : i.DirtyWords);
+                    if (HasNonZeroWord(iIsPrey ? j.Buffer : i.Buffer, dwPredator, preyrl - tobediscarded))
+                        return true;
                     predator.DiscardFirstWords(preyrl);
                     prey.RunningLength = 0;
                 }
@@ -752,7 +772,10 @@ namespace Ewah
                         tobediscarded = (predatorrl >= nbreDirtyPrey)
                                             ? nbreDirtyPrey
                                             : predatorrl;
-                        if (tobediscarded > 0) return true;
+                        int dwPrey = prey.DirtyWordOffset
+                                     + (iIsPrey ? i.DirtyWords : j.DirtyWords);
+                        if (HasNonZeroWord(iIsPrey ? i.Buffer : j.Buffer, dwPrey, tobediscarded))
+                            return true;
                         predator.DiscardFirstWords(tobediscarded);
                         prey.DiscardFirstWords(tobediscarded);
                     }
@@ -811,46 +834,22 @@ namespace Ewah
         /// </summary>
         public void Not()
         {
-
             var i = new EwahEnumerator(_Buffer, _ActualSizeInWords);
-            if (!i.HasNext())
+            while (i.HasNext())
             {
-                return;
-            }
-            while (true)
-            {
-
                 RunningLengthWord rlw1 = i.Next();
-
-                rlw1.RunningBit = !rlw1.RunningBit;
-                for (int j = 0; j < rlw1.NumberOfLiteralWords; ++j)
+                if (rlw1.RunningLength > 0)
                 {
-                    i.Buffer[i.DirtyWords + j] = ~i.Buffer[i.DirtyWords + j];
+                    rlw1.RunningBit = !rlw1.RunningBit;
                 }
-                if (!i.HasNext())
+                int start = i.DirtyWords;
+                int end = start + (int)rlw1.NumberOfLiteralWords;
+                for (int j = start; j < end; ++j)
                 {
-
-                    int usedbitsinlast = SizeInBits % WordInBits;
-
-                    if (usedbitsinlast == 0)
-                        return;
-
-                    if (rlw1.NumberOfLiteralWords == 0)
-                    {
-                        if ((rlw1.RunningLength > 0) && (rlw1.RunningBit))
-                        {
-                            rlw1.RunningLength = rlw1.RunningLength - 1;
-                            AddLiteralWord((long)((~0UL) >> (WordInBits - usedbitsinlast)));
-                        }
-                        return;
-                    }
-                    i.Buffer[i.DirtyWords + rlw1.NumberOfLiteralWords - 1] &= (long)((~0UL) >>
-                                                                               (WordInBits - usedbitsinlast));
-
-                    return;
+                    _Buffer[j] = ~_Buffer[j];
                 }
-
             }
+            MaskLastWord();
         }
 
         /// <summary>
@@ -871,7 +870,7 @@ namespace Ewah
             if (!(i.HasNext() && j.HasNext()))
             {
                 // this never happens...
-                container.SizeInBits = SizeInBits;
+                container.SetFinalSizeInBits(SizeInBits);
                 return container;
             }
             // at this point, this is safe:
@@ -894,7 +893,7 @@ namespace Ewah
                         .AddStreamOfEmptyWords(predator.RunningBit, tobediscarded);
                     long dwPredator = predator.DirtyWordOffset
                                       + (iIsPrey ? j.DirtyWords : i.DirtyWords);
-                    container.AddStreamOfDirtyWords(iIsPrey ? j.Buffer : i.Buffer,
+                    container.WriteLiteralWords(iIsPrey ? j : i,
                                                     dwPredator,
                                                     preyrl - tobediscarded);
                     predator.DiscardFirstWords(preyrl);
@@ -922,7 +921,7 @@ namespace Ewah
                                       + (iIsPrey ? i.DirtyWords : j.DirtyWords);
                         predator.DiscardFirstWords(tobediscarded);
                         prey.DiscardFirstWords(tobediscarded);
-                        container.AddStreamOfDirtyWords(iIsPrey ? i.Buffer : j.Buffer,
+                        container.WriteLiteralWords(iIsPrey ? i : j,
                                                         dwPrey,
                                                         tobediscarded);
                     }
@@ -987,7 +986,7 @@ namespace Ewah
             {
                 Discharge(rlwj, j, container);
             }
-            container.SizeInBits = Math.Max(SizeInBits, a.SizeInBits);
+            container.SetFinalSizeInBits(Math.Max(SizeInBits, a.SizeInBits));
             return container;
         }
 
@@ -1004,38 +1003,22 @@ namespace Ewah
             {
                 return false;
             }
-            // must I complete a word?
-            if ((SizeInBits % WordInBits) != 0)
+            int newWords = i / WordInBits + 1 - (SizeInBits + WordInBits - 1) / WordInBits;
+            if (newWords > 0)
             {
-                int possiblesizeinbits = (SizeInBits / WordInBits) * WordInBits + WordInBits;
-                if (possiblesizeinbits < i + 1)
-                {
-                    SizeInBits = possiblesizeinbits;
-                }
-            }
-            AddStreamOfEmptyWords(false, (i / WordInBits) - SizeInBits / WordInBits);
-            int bittoflip = i - (SizeInBits / WordInBits * WordInBits);
-            // next, we set the bit
-            if ((_Rlw.NumberOfLiteralWords == 0)
-                || ((SizeInBits - 1) / WordInBits < i / WordInBits))
-            {
-                long newdata = 1L << bittoflip;
-                AddLiteralWord(newdata);
+                // the last word may have been partial, it is now complete
+                PackLastLiteralWord();
+                AddStreamOfEmptyWords(false, newWords - 1);
+                AddLiteralWord(1L << (i % WordInBits));
             }
             else
             {
-                _Buffer[_ActualSizeInWords - 1] |= 1L << bittoflip;
-                // check if we just completed a stream of 1s
-                if (_Buffer[_ActualSizeInWords - 1] == ~0L)
+                if (_Rlw.NumberOfLiteralWords == 0)
                 {
-                    // we remove the last dirty word
-                    _Buffer[_ActualSizeInWords - 1] = 0L;
-                    --_ActualSizeInWords;
-                    _Rlw
-                        .NumberOfLiteralWords = _Rlw.NumberOfLiteralWords - 1;
-                    // next we add one clean word
-                    AddEmptyWord(true);
+                    LastEmptyWordToLiteral();
                 }
+                _Buffer[_ActualSizeInWords - 1] |= 1L << (i % WordInBits);
+                PackLastLiteralWord();
             }
             SizeInBits = i + 1;
             return true;
@@ -1056,33 +1039,34 @@ namespace Ewah
             {
                 return false;
             }
-            if (defaultvalue == false)
+            int usedBitsInLast = SizeInBits % WordInBits;
+            if (usedBitsInLast != 0 && size > SizeInBits)
             {
-
-                int currentLeftover = SizeInBits % WordInBits;
-                int finalLeftover = size % WordInBits;
-                AddStreamOfEmptyWords(false, (size / WordInBits) - SizeInBits
-                  / WordInBits + (finalLeftover != 0 ? 1 : 0)
-                  + (currentLeftover != 0 ? -1 : 0));
-            }
-            else
-            {
-                // next bit could be optimized
-                while (((SizeInBits % WordInBits) != 0) && (SizeInBits < size))
+                // we first fill the last word
+                if (_Rlw.NumberOfLiteralWords == 0)
                 {
-                    Set(SizeInBits);
+                    LastEmptyWordToLiteral();
                 }
-
-                AddStreamOfEmptyWords(defaultvalue, (size / WordInBits)
-                  - SizeInBits / WordInBits);
-
-                // next bit could be optimized
-                while (SizeInBits < size)
+                int bitsToAdd = Math.Min(WordInBits - usedBitsInLast, size - SizeInBits);
+                if (defaultvalue)
                 {
-                    Set(SizeInBits);
+                    _Buffer[_ActualSizeInWords - 1] |= LastWordMask(bitsToAdd) << usedBitsInLast;
+                }
+                SizeInBits += bitsToAdd;
+                if (SizeInBits % WordInBits == 0)
+                {
+                    PackLastLiteralWord();
                 }
             }
-            SizeInBits = size;
+            if (SizeInBits < size)
+            {
+                AddStreamOfEmptyWords(defaultvalue, size / WordInBits - SizeInBits / WordInBits);
+                if (SizeInBits < size)
+                {
+                    AddLiteralWord(defaultvalue ? LastWordMask(size - SizeInBits) : 0);
+                    SizeInBits = size;
+                }
+            }
             return true;
         }
         /// <summary>
@@ -1153,7 +1137,7 @@ namespace Ewah
             if (!(i.HasNext() && j.HasNext()))
             {
                 // this never happens...
-                container.SizeInBits = SizeInBits;
+                container.SetFinalSizeInBits(SizeInBits);
                 return container;
             }
             // at this point, this is safe:
@@ -1177,7 +1161,7 @@ namespace Ewah
                         .AddStreamOfEmptyWords(predator.RunningBit, tobediscarded);
                     long dwPredator = predator.DirtyWordOffset
                                       + (iIsPrey ? j.DirtyWords : i.DirtyWords);
-                    container.AddStreamOfDirtyWords(iIsPrey ? j.Buffer : i.Buffer,
+                    container.WriteLiteralWords(iIsPrey ? j : i,
                                                     dwPredator,
                                                     preyrl - tobediscarded);
                     predator.DiscardFirstWords(preyrl);
@@ -1193,11 +1177,9 @@ namespace Ewah
                                                     tobediscarded);
                     int dwPredator = predator.DirtyWordOffset
                                      + (iIsPrey ? j.DirtyWords : i.DirtyWords);
-                    long[] buf = iIsPrey ? j.Buffer : i.Buffer;
-                    for (int k = 0; k < preyrl - tobediscarded; ++k)
-                    {
-                        container.Add(~buf[k + dwPredator]);
-                    }
+                    container.WriteNegatedLiteralWords(iIsPrey ? j : i,
+                                                       dwPredator,
+                                                       preyrl - tobediscarded);
                     predator.DiscardFirstWords(preyrl);
                     prey.DiscardFirstWords(preyrl);
                 }
@@ -1215,7 +1197,7 @@ namespace Ewah
                                       + (iIsPrey ? i.DirtyWords : j.DirtyWords);
                         predator.DiscardFirstWords(tobediscarded);
                         prey.DiscardFirstWords(tobediscarded);
-                        container.AddStreamOfDirtyWords(iIsPrey ? i.Buffer : j.Buffer,
+                        container.WriteLiteralWords(iIsPrey ? i : j,
                                                         dwPrey,
                                                         tobediscarded);
                     }
@@ -1229,11 +1211,9 @@ namespace Ewah
                                      + (iIsPrey ? i.DirtyWords : j.DirtyWords);
                         predator.DiscardFirstWords(tobediscarded);
                         prey.DiscardFirstWords(tobediscarded);
-                        long[] buf = iIsPrey ? i.Buffer : j.Buffer;
-                        for (int k = 0; k < tobediscarded; ++k)
-                        {
-                            container.Add(~buf[k + dwPrey]);
-                        }
+                        container.WriteNegatedLiteralWords(iIsPrey ? i : j,
+                                                           dwPrey,
+                                                           tobediscarded);
                     }
                 }
                 // all that is left to do now is to AND the dirty words
@@ -1283,8 +1263,192 @@ namespace Ewah
             {
                 Discharge(rlwj, j, container);
             }
-            container.SizeInBits = Math.Max(SizeInBits, a.SizeInBits);
+            container.SetFinalSizeInBits(Math.Max(SizeInBits, a.SizeInBits));
             return container;
+        }
+
+        /// <summary>
+        /// Mask for the first bits of a word
+        /// </summary>
+        /// <param name="bits">the number of bits, from 1 to 64</param>
+        private static long LastWordMask(int bits)
+        {
+            return (long)((~0UL) >> (WordInBits - bits));
+        }
+
+        private static bool IsEmptyWord(long word)
+        {
+            return word == 0 || word == ~0L;
+        }
+
+        private static bool HasNonZeroWord(long[] data, int start, long number)
+        {
+            for (int k = 0; k < number; ++k)
+            {
+                if (data[start + k] != 0)
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// If the last literal word is 0 or ~0, move it to a run.
+        /// </summary>
+        private void PackLastLiteralWord()
+        {
+            long literals = _Rlw.NumberOfLiteralWords;
+            if (literals == 0)
+            {
+                return;
+            }
+            long lastWord = _Buffer[_ActualSizeInWords - 1];
+            if (IsEmptyWord(lastWord))
+            {
+                _Buffer[--_ActualSizeInWords] = 0;
+                _Rlw.NumberOfLiteralWords = literals - 1;
+                AddEmptyWord(lastWord != 0);
+            }
+        }
+
+        /// <summary>
+        /// The last word is partial but it is stored in a run: make it a literal word.
+        /// </summary>
+        private void LastEmptyWordToLiteral()
+        {
+            long runningLength = _Rlw.RunningLength;
+            bool ones = runningLength > 0 && _Rlw.RunningBit;
+            if (runningLength > 1)
+            {
+                _Rlw.RunningLength = runningLength - 1;
+            }
+            else if (_Rlw.Position == 0)
+            {
+                _Buffer[0] = 0;
+            }
+            else
+            {
+                // the marker is no longer needed
+                int previous = 0;
+                var i = new EwahEnumerator(_Buffer, _Rlw.Position);
+                while (i.HasNext())
+                {
+                    previous = i.Next().Position;
+                }
+                _Buffer[--_ActualSizeInWords] = 0;
+                _Rlw.Position = previous;
+            }
+            AddLiteralWord(ones ? LastWordMask(SizeInBits % WordInBits) : 0);
+        }
+
+        /// <summary>
+        /// Clear the unused bits of the last word, and store it as a literal
+        /// word if it is partial.
+        /// </summary>
+        private void MaskLastWord()
+        {
+            int usedBitsInLast = SizeInBits % WordInBits;
+            if (usedBitsInLast == 0)
+            {
+                return;
+            }
+            if (_Rlw.NumberOfLiteralWords > 0)
+            {
+                _Buffer[_ActualSizeInWords - 1] &= LastWordMask(usedBitsInLast);
+            }
+            else
+            {
+                LastEmptyWordToLiteral();
+            }
+        }
+
+        /// <summary>
+        /// Set the size once all words of a result have been written. Until then,
+        /// SizeInBits counts complete words.
+        /// </summary>
+        private void SetFinalSizeInBits(int size)
+        {
+            if (size >= SizeInBits)
+            {
+                SetSizeInBits(size, false);
+                return;
+            }
+            bool sameLastWord = SizeInBits - size < WordInBits;
+            SizeInBits = size;
+            if (sameLastWord)
+            {
+                MaskLastWord();
+            }
+        }
+
+        /// <summary>
+        /// Copy literal words from another bitmap.
+        /// </summary>
+        /// <remarks>
+        /// In a packed bitmap, only the very last literal word may be 0 or ~0: if it is no
+        /// longer the last word, it must become a run. Thus we only check the blocks at the
+        /// end of the buffer.
+        /// </remarks>
+        private void WriteLiteralWords(EwahEnumerator source, long start, long number)
+        {
+            if (number == 0)
+            {
+                return;
+            }
+            if (start + number == source.SizeInWords)
+            {
+                WriteLastLiteralWords(source.Buffer, start, start + number, 0);
+                return;
+            }
+            AddStreamOfDirtyWords(source.Buffer, start, number);
+        }
+
+        /// <summary>
+        /// Copy literal words from another bitmap, after negating them.
+        /// See WriteLiteralWords.
+        /// </summary>
+        private void WriteNegatedLiteralWords(EwahEnumerator source, long start, long number)
+        {
+            if (number == 0)
+            {
+                return;
+            }
+            if (start + number == source.SizeInWords)
+            {
+                WriteLastLiteralWords(source.Buffer, start, start + number, ~0L);
+                return;
+            }
+            AddStreamOfNegatedDirtyWords(source.Buffer, start, number);
+        }
+
+        /// <summary>
+        /// Copy literal words, XORed with a mask equal to 0 or ~0, and store those
+        /// at both ends as runs if they are 0 or ~0.
+        /// </summary>
+        private void WriteLastLiteralWords(long[] data, long start, long end, long mask)
+        {
+            while (start < end && IsEmptyWord(data[start]))
+            {
+                Add(data[start++] ^ mask);
+            }
+            long last = end;
+            while (last > start && IsEmptyWord(data[last - 1]))
+            {
+                --last;
+            }
+            if (mask == 0)
+            {
+                AddStreamOfDirtyWords(data, start, last - start);
+            }
+            else
+            {
+                AddStreamOfNegatedDirtyWords(data, start, last - start);
+            }
+            while (last < end)
+            {
+                Add(data[last++] ^ mask);
+            }
         }
 
         /// <summary>
@@ -1563,7 +1727,7 @@ namespace Ewah
                 long runningLength = runningLengthWord.RunningLength;
                 container.AddStreamOfEmptyWords(runningLengthWord.RunningBit,
                                                 runningLength);
-                container.AddStreamOfDirtyWords(enumerator.Buffer,
+                container.WriteLiteralWords(enumerator,
                                                 enumerator.DirtyWords
                                                 + runningLengthWord.DirtyWordOffset,
                                                 runningLengthWord.NumberOfLiteralWords);
